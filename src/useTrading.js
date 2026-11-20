@@ -15,6 +15,7 @@ import { logMilestone, getMilestonePrice } from "./lifecycleLog.js";
 import { fireNotification } from "./notifications.js";
 import { safeSetItem } from "./storageGuard.js";
 import { simulateBuy, simulateSell, PAPER_CFG } from "./paperSim.js";
+import { holderSweep, holdToken, releaseToken } from "./holderWatch.js";
 
 // ── Storage ───────────────────────────────────────────────────────────────────
 const KEYS = {
@@ -583,7 +584,8 @@ export function useTrading() {
         configuredSL:   queueItem.stopLossPct,    // original setting for reference
         entryVolatility:entryVol,                  // for display
         status:         "open",
-        paper,                                     // true = simulated fill, never touches the wallet
+        paper,
+        _hw: (holdToken(queueItem.tokenAddress), 1),  // keep the holder watch running while open                                     // true = simulated fill, never touches the wallet
         entryTx:        sig,
         entrySignal:    queueItem.signal,
         score:          queueItem.score,
@@ -1031,6 +1033,7 @@ export function useTrading() {
           } catch {}
         });
       }
+      releaseToken(position.tokenAddress);
       logMilestone(position.tokenAddress, position.symbol, "sold", {
         exitPrice: position.currentPrice, price: position.currentPrice,
         pnlPct: parseFloat(pnlPct.toFixed(2)),
@@ -1195,7 +1198,12 @@ export function useTrading() {
           let act = null;
           try { act = await fetchTokenActivity(pos.tokenAddress); } catch { /* fall back to price */ }
           let price = act?.priceUsd || await fetchCurrentPrice(pos.tokenAddress);
-          if (!price) continue;
+          // In curve mode a missing feed price must not stall the position: the curve
+          // block below supplies the price. Placeholder = entry price until it does.
+          const curveExits = (settingsRef.current.exitPriceSource ?? "feed") === "curve" && pos.entryCurvePrice > 0;
+          if (!price && !curveExits) continue;
+          const feedMissing = !price;
+          if (!price) price = pos.entryPrice;
           let pnl  = calcPnl(pos, price);
 
           // ── CURVE-DERIVED PAPER BENCHMARK ───────────────────────────────────
@@ -1233,6 +1241,10 @@ export function useTrading() {
             if (curveMode && curvePct != null) {
               price = pos.entryPrice * (1 + curvePct / 100);
               pnl = calcPnl(pos, price);
+            } else if (feedMissing) {
+              // neither feed nor curve this tick — skip rather than act on a placeholder
+              console.warn(`[monitor] ${pos.symbol}: no feed price and curve read failed — skipping tick`);
+              continue;
             }
           }
 
@@ -1651,6 +1663,19 @@ export function useTrading() {
 
   // Free-carry residual sweep — every 30s, independent of open positions, persisted
   // across reloads. ~1 curve read per tracked residual per sweep (≈1/day enter).
+  // Holder / dump watch sweep — every 5s, one batched RPC for all tracked tokens.
+  const hwBusyRef = useRef(false);
+  useEffect(() => {
+    const iv = setInterval(async () => {
+      if (hwBusyRef.current) return;
+      hwBusyRef.current = true;
+      try { await holderSweep({ connection, logMilestone }); }
+      catch (e) { console.warn("[holders] sweep failed:", e?.message); }
+      finally { hwBusyRef.current = false; }
+    }, 5000);
+    return () => clearInterval(iv);
+  }, [connection]);
+
   const fcBusyRef = useRef(false);
   useEffect(() => {
     const iv = setInterval(async () => {

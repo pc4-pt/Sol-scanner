@@ -32,6 +32,8 @@ function StatusPill({ status }) {
   const map = {
     live: ["#00e5c3", "LIVE"], connecting: ["#f0a500", "CONNECTING"],
     reconnecting: ["#f0a500", "RECONNECTING"], off: ["#64748b", "OFF"], idle: ["#64748b", "IDLE"],
+    blocked: ["#ff3860", "PUMPPORTAL UNREACHABLE — BACKING OFF"],
+    other_tab: ["#64748b", "WAITING — APP OPEN IN ANOTHER TAB"],
   };
   const [c, label] = map[status] || map.idle;
   return (

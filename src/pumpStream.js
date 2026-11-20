@@ -15,6 +15,7 @@ import { setGradPriceFallback, recordGraduation, recordGradSnapshot, recordCreat
          recordTrajectoryStart, recordTrajectorySnapshot,
          getPendingGradTracking } from "./discoveryLog.js";
 import { kvGet, kvSet } from "./kvStore.js";
+import { watchToken } from "./holderWatch.js";
 
 const URL = "wss://pumpportal.fun/api/data";
 
@@ -37,16 +38,37 @@ export function getStreamDiag() {
 }
 
 export function createPumpStream({ onLaunch, onMigration, onStatus }) {
-  let ws = null, stop = false, retry = 0;
+  // 2026-11-20: "WebSocket connection to wss://pumpportal.fun/api/data failed", recurring.
+  // PumpPortal allows ONE websocket per client and times out clients that "repeatedly
+  // attempt to open many websocket connections" (bans expire hourly). The old reconnect
+  // retried every ≤6s forever — against a timeout that is ~600 attempts an hour, which can
+  // keep renewing the ban — and a second tab of the app opened a second connection.
+  // Now: (1) exponential backoff with jitter up to 5 min, so a ban can expire; (2) a
+  // browser lock so only ONE tab of the app streams at a time; (3) clear console lines.
+  let ws = null, stop = false, retry = 0, opened = 0, releaseLock = null, retryTimer = null;
   const history = new CreatorHistory();
+  const BACKOFF_S = [2, 5, 10, 30, 60, 120, 300];
+
+  function scheduleReconnect() {
+    if (stop) return;
+    const base = BACKOFF_S[Math.min(retry, BACKOFF_S.length - 1)];
+    const wait = Math.round(base * (0.8 + Math.random() * 0.4));
+    retry++;
+    onStatus?.(retry >= 4 ? "blocked" : "reconnecting");
+    console.warn(`[stream] PumpPortal connection lost/failed (attempt ${retry}) — retrying in ${wait}s`
+      + (retry >= 4 ? ". Repeated failures: PumpPortal may have timed this IP out (bans expire hourly), "
+        + "or the service is down. Close any other tab running the app." : ""));
+    retryTimer = setTimeout(connect, wait * 1000);
+  }
 
   function connect() {
     if (stop) return;
     onStatus?.("connecting");
-    ws = new WebSocket(URL);
+    try { ws = new WebSocket(URL); } catch { scheduleReconnect(); return; }
 
     ws.onopen = () => {
-      retry = 0;
+      if (retry > 0) console.warn(`[stream] PumpPortal reconnected after ${retry} attempt(s)`);
+      retry = 0; opened++;
       onStatus?.("live");
       ws.send(JSON.stringify({ method: "subscribeNewToken" }));
       ws.send(JSON.stringify({ method: "subscribeMigration" }));
@@ -68,6 +90,7 @@ export function createPumpStream({ onLaunch, onMigration, onStatus }) {
           symbol: m.symbol || "?",
           name: m.name || "",
           devSol: Number(m.solAmount) || 0,
+          devTokens: Number(m.initialBuy) || 0,     // dev's initial token buy (whole tokens)
           marketCapSol: Number(m.marketCapSol) || 0,
           vSol: Number(m.vSolInBondingCurve) || 0,
           vTokens: Number(m.vTokensInBondingCurve) || 0,
@@ -86,19 +109,31 @@ export function createPumpStream({ onLaunch, onMigration, onStatus }) {
       }
     };
 
-    ws.onclose = () => {
-      if (stop) return;
-      onStatus?.("reconnecting");
-      retry = Math.min(retry + 1, 6);
-      setTimeout(connect, 1000 * retry);           // backoff up to 6s
-    };
-    ws.onerror = () => { try { ws.close(); } catch {} };
+    ws.onclose = () => { if (!stop) scheduleReconnect(); };
+    ws.onerror = () => { try { ws.close(); } catch {} };   // onclose handles the retry
   }
 
-  connect();
+  // Single-tab lock: a second tab waits instead of opening a second connection, and takes
+  // over automatically if the first tab closes.
+  if (typeof navigator !== "undefined" && navigator.locks?.request) {
+    onStatus?.("other_tab");
+    navigator.locks.request("solscanner-pumpportal-stream", () => {
+      if (stop) return;
+      connect();
+      return new Promise((resolve) => { releaseLock = resolve; });
+    }).catch(() => connect());
+  } else {
+    connect();
+  }
+
   return {
     history,
-    close() { stop = true; try { ws && ws.close(); } catch {} },
+    close() {
+      stop = true;
+      clearTimeout(retryTimer);
+      try { ws && ws.close(); } catch {}
+      releaseLock?.();
+    },
   };
 }
 
@@ -305,6 +340,12 @@ export function useLaunchStream({
             const sustainedSince = timing === "sustained" ? (prevSince || Date.now()) : null;
             if (timing === "sustained") {
               logMilestone(x.mint, x.symbol, "sustained", { price: res.priceUsd });
+              // Holder / dump watch (capture only): passed and rejected tokens alike.
+              if (!x._holderWatch && x.creator) {
+                x._holderWatch = true;
+                try { watchToken({ mint: x.mint, symbol: x.symbol, creator: x.creator,
+                                   devInitialTokens: x.devTokens, source: "sustained" }); } catch {}
+              }
               // DISCOVERY (passive): tally this creator's sustained count once per token,
               // so the creator ledger has a denominator for graduation rate.
               try {
