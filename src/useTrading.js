@@ -16,6 +16,7 @@ import { fireNotification } from "./notifications.js";
 import { safeSetItem } from "./storageGuard.js";
 import { simulateBuy, simulateSell, PAPER_CFG } from "./paperSim.js";
 import { holderSweep, holdToken, releaseToken } from "./holderWatch.js";
+import { bgSetInterval, bgClearInterval } from "./bgClock.js";
 
 // ── Storage ───────────────────────────────────────────────────────────────────
 const KEYS = {
@@ -1173,8 +1174,8 @@ export function useTrading() {
   // re-creating the interval on every position update.
   // autoSellFiringRef prevents duplicate auto-sells for the same position.
   useEffect(() => {
-    if (priceMonitorRef.current) clearInterval(priceMonitorRef.current);
-    priceMonitorRef.current = setInterval(async () => {
+    if (priceMonitorRef.current) bgClearInterval(priceMonitorRef.current);
+    priceMonitorRef.current = bgSetInterval(async () => {
       const open = positionsRef.current.filter(p => p.status === "open");
       if (!open.length) return;
 
@@ -1418,7 +1419,7 @@ export function useTrading() {
         } catch {}
       }
     }, PRICE_POLL_MS);
-    return () => clearInterval(priceMonitorRef.current);
+    return () => bgClearInterval(priceMonitorRef.current);
     // settings is included so grace/breakEven changes apply on next tick
   }, [executeSell, executePartialSell, settings.graceSec, settings.breakEvenAtPct,
       settings.trailingEnabled, settings.trailingActivateAt, settings.trailDrawdownPct,
@@ -1666,29 +1667,29 @@ export function useTrading() {
   // Holder / dump watch sweep — every 5s, one batched RPC for all tracked tokens.
   const hwBusyRef = useRef(false);
   useEffect(() => {
-    const iv = setInterval(async () => {
+    const iv = bgSetInterval(async () => {
       if (hwBusyRef.current) return;
       hwBusyRef.current = true;
       try { await holderSweep({ connection, logMilestone }); }
       catch (e) { console.warn("[holders] sweep failed:", e?.message); }
       finally { hwBusyRef.current = false; }
     }, 5000);
-    return () => clearInterval(iv);
+    return () => bgClearInterval(iv);
   }, [connection]);
 
   const fcBusyRef = useRef(false);
   useEffect(() => {
-    const iv = setInterval(async () => {
+    const iv = bgSetInterval(async () => {
       if (fcBusyRef.current) return;
       fcBusyRef.current = true;
       try { await pollFreeCarry({ connection, getBondingCurveState, fetchTokenActivity, logMilestone }); }
       catch (e) { console.warn("[freecarry] sweep failed:", e?.message); }
       finally { fcBusyRef.current = false; }
     }, 30000);
-    return () => clearInterval(iv);
+    return () => bgClearInterval(iv);
   }, [connection]);
   useEffect(() => {
-    const iv = setInterval(async () => {
+    const iv = bgSetInterval(async () => {
       const launchItems = queueRef.current.filter(q => q.signal?.type === "LAUNCH");
       for (const item of launchItems.slice(0, 8)) {
         const act = await fetchTokenActivity(item.tokenAddress);
@@ -1709,7 +1710,7 @@ export function useTrading() {
         }));
       }
     }, 6000);
-    return () => clearInterval(iv);
+    return () => bgClearInterval(iv);
   }, []);
   // Stats are per trade mode: paper and live results are never pooled.
   const isPaperMode = (settings.tradeMode ?? "paper") === "paper";

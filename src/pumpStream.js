@@ -16,6 +16,7 @@ import { setGradPriceFallback, recordGraduation, recordGradSnapshot, recordCreat
          getPendingGradTracking } from "./discoveryLog.js";
 import { kvGet, kvSet } from "./kvStore.js";
 import { watchToken } from "./holderWatch.js";
+import { bgSetInterval, bgClearInterval } from "./bgClock.js";
 
 const URL = "wss://pumpportal.fun/api/data";
 
@@ -287,7 +288,7 @@ export function useLaunchStream({
     // DexScreener yet — it MUST stay pollable or tokens get written off permanently
     // before they ever list (which zeroed the pipeline).
     const TERMINAL = new Set(["collapsed"]);
-    const iv = setInterval(() => {
+    const iv = bgSetInterval(() => {
       const c = cfgRef.current;
       const now = Date.now();
       const pool = launchesRef.current;
@@ -431,7 +432,7 @@ export function useLaunchStream({
           .catch(() => {});
       }
     }, 6000);
-    return () => clearInterval(iv);
+    return () => bgClearInterval(iv);
   }, [enabled]);
 
   usePeakTracker(trackRef, enabled, minSustainedAgeSec);
@@ -460,7 +461,7 @@ function useTrajectoryTracker(trajTrackRef, enabled) {
       { label: "t+3m", ms: 180_000 },
       { label: "t+5m", ms: 300_000 },
     ];
-    const iv = setInterval(async () => {
+    const iv = bgSetInterval(async () => {
       const map = trajTrackRef.current;
       if (!map.size) return;
       const now = Date.now();
@@ -486,7 +487,7 @@ function useTrajectoryTracker(trajTrackRef, enabled) {
         } catch { /* passive — skip this tick */ }
       }
     }, 10000);
-    return () => clearInterval(iv);
+    return () => bgClearInterval(iv);
   }, [enabled, trajTrackRef]);
 }
 
@@ -519,7 +520,7 @@ function useGradTracker(gradTrackRef, enabled) {
       { label: "t+15m", ms: 900_000 }, { label: "t+30m", ms: 1_800_000 },
       { label: "t+60m", ms: 3_600_000 },
     ];
-    const iv = setInterval(async () => {
+    const iv = bgSetInterval(async () => {
       const map = gradTrackRef.current;
       if (!map.size) return;
       const now = Date.now();
@@ -561,7 +562,7 @@ function useGradTracker(gradTrackRef, enabled) {
         } catch { /* passive — skip this tick */ }
       }
     }, 8000);
-    return () => clearInterval(iv);
+    return () => bgClearInterval(iv);
   }, [enabled, gradTrackRef]);
 }
 
@@ -586,7 +587,7 @@ function usePeakTracker(trackRef, enabled, minReadySec = 75) {
     // Residuals only exist on trades that hit TP, so extend exactly that subset.
     const EXTENDED_TRACK_S = 86400;
     const COLLAPSE_FRAC = 0.3;      // finalize early if price falls below 30% of sustained
-    const iv = setInterval(async () => {
+    const iv = bgSetInterval(async () => {
       const map = trackRef.current;
       if (!map.size) return;
       const now = Date.now();
@@ -650,6 +651,6 @@ function usePeakTracker(trackRef, enabled, minReadySec = 75) {
         }
       }
     }, 10000);
-    return () => clearInterval(iv);
+    return () => bgClearInterval(iv);
   }, [enabled, trackRef]);
 }

@@ -21,6 +21,7 @@
 // Every timestamp is absolute (ISO) so analysis can line events up with t_bought/t_sold.
 
 import { PublicKey } from "@solana/web3.js";
+import { pathPut } from "./kvStore.js";
 
 const PUMP_PROGRAM   = new PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
 const ATA_PROGRAM    = new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
@@ -51,6 +52,9 @@ export function watchToken({ mint, symbol, creator, devInitialTokens, source }) 
     devStartRaw: null, devPrevRaw: null, devMinRaw: null,
     devFirstSellAt: null, devFirstSellFrac: null,
     graduatedAt: null,
+    // Compact curve path for exit-rule replay (research 2026-12-03, K2):
+    // [seconds since start, price SOL/raw unit (6 s.f.), real SOL reserves (3 dp)]
+    path: [],
   });
 }
 // Positions: keep watching for as long as the position is open.
@@ -142,10 +146,15 @@ function sample(st, curveInfo, devInfo, now) {
   if (curveInfo?.data && curveInfo.data.length >= 49) {
     const b = curveInfo.data;
     const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
-    const vTok = u64(dv, 8), vSol = u64(dv, 16);
+    const vTok = u64(dv, 8), vSol = u64(dv, 16), realSol = u64(dv, 32) / 1e9;
     const complete = b[48] === 1;
     if (complete && !st.graduatedAt) st.graduatedAt = now;
-    if (!complete && vTok > 0) price = vSol / vTok;
+    if (!complete && vTok > 0) {
+      price = vSol / vTok;
+      if (st.path.length < 400) {
+        st.path.push([Math.round((now - st.startAt) / 1000), +price.toPrecision(6), +realSol.toFixed(3)]);
+      }
+    }
   }
   // dev balance: a missing account means it was closed — i.e. holding zero
   let devRaw = 0;
@@ -186,6 +195,11 @@ function sample(st, curveInfo, devInfo, now) {
 }
 
 function finish(st, logMilestone) {
+  if (st.path.length) {
+    pathPut(st.mint, { mint: st.mint, symbol: st.symbol, source: st.source,
+      startAt: st.startAt, graduatedAt: st.graduatedAt, maxGapS: Math.round(st.maxGapS),
+      path: st.path });
+  }
   const scale = 10 ** (st.decimals || 6);
   const supplyPct = (raw) => (st.supplyRaw > 0 && raw != null ? (raw / st.supplyRaw) * 100 : null);
   const devSoldFrac = st.devStartRaw > 0 && st.devMinRaw != null ? 1 - st.devMinRaw / st.devStartRaw : null;

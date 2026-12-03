@@ -12,7 +12,7 @@ import { kvInit } from "./kvStore.js";
 // Build stamp — bump on each packaged build so you can confirm at a glance WHICH build
 // is actually deployed. "git status clean" only proves your tree matches your last
 // commit; this proves which code is live. Open the console on load to check.
-export const BUILD_ID = "2026-11-20c · holder/dump watch capture + PumpPortal backoff";
+export const BUILD_ID = "2026-12-03b · curve-path capture for replay + background-proof timers";
 console.log(`%c[build] sol-scanner — ${BUILD_ID}`, "color:#00e5c3;font-weight:700");
 
 // Wallet adapter CSS override — match our dark theme

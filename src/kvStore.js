@@ -25,6 +25,7 @@ import { safeSetItem } from "./storageGuard.js";
 
 const DB_NAME = "solscanner";
 const STORE = "kv";
+const PATHS = "paths";
 const DEBOUNCE_MS = 3000;
 export const RESEARCH_KEYS = [
   "solscanner_lifecycle",
@@ -45,8 +46,14 @@ let idbOk = false;
 function openDb() {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === "undefined") return reject(new Error("no indexedDB"));
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+    // v2 (2026-12-03): adds the "paths" store for per-token curve price paths. Paths are
+    // written once per token and never held in the in-memory cache (they are large).
+    const req = indexedDB.open(DB_NAME, 2);
+    req.onupgradeneeded = () => {
+      const d = req.result;
+      if (!d.objectStoreNames.contains(STORE)) d.createObjectStore(STORE);
+      if (!d.objectStoreNames.contains(PATHS)) d.createObjectStore(PATHS);
+    };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
@@ -130,3 +137,25 @@ export function kvFlushAll() {
 }
 
 export function kvBackend() { return idbOk ? "indexeddb" : "localStorage"; }
+
+// ── curve price paths (write-once records) ───────────────────────────────────────
+const memPaths = new Map();          // fallback only, when IndexedDB is unavailable
+export function pathPut(key, value) {
+  if (!idbOk) { if (memPaths.size < 2000) memPaths.set(key, value); return; }
+  try {
+    const tx = db.transaction(PATHS, "readwrite");
+    tx.objectStore(PATHS).put(value, key);
+    tx.onerror = () => console.error("[kv] path write failed:", tx.error?.message);
+  } catch (e) { console.error("[kv] path write threw:", e?.message); }
+}
+export function pathGetAll() {
+  if (!idbOk) return Promise.resolve([...memPaths.values()]);
+  return new Promise((resolve) => {
+    const out = [];
+    try {
+      const req = db.transaction(PATHS, "readonly").objectStore(PATHS).openCursor();
+      req.onsuccess = () => { const c = req.result; if (c) { out.push(c.value); c.continue(); } else resolve(out); };
+      req.onerror = () => resolve(out);
+    } catch { resolve(out); }
+  });
+}

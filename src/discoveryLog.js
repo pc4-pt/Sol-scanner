@@ -227,6 +227,34 @@ function download(name, text) {
   } catch {}
 }
 
+// One row per token: the 5-s on-chain curve path from "sustained" to +15 min (longer if
+// a position was held). Lists are ";"-separated, aligned by index:
+//   t_s       seconds since the watch started
+//   price_rel price ÷ first sampled price (the start price is in start_price_sol_raw)
+//   real_sol  real SOL reserves on the curve
+// Join to the lifecycle export on mint for gate decisions and outcomes. Paths with
+// max_gap_s > 10 had sampling gaps (throttled tab) and should be censored.
+export async function downloadCurvePathsCSV() {
+  const { pathGetAll } = await import("./kvStore.js");
+  const recs = await pathGetAll();
+  const rows = recs.map(r => {
+    const p0 = r.path[0]?.[1] || 0;
+    return {
+      mint: r.mint, symbol: r.symbol, source: r.source,
+      start_iso: new Date(r.startAt).toISOString(),
+      graduated_iso: r.graduatedAt ? new Date(r.graduatedAt).toISOString() : "",
+      n: r.path.length, max_gap_s: r.maxGapS ?? "",
+      start_price_sol_raw: p0,
+      t_s: r.path.map(x => x[0]).join(";"),
+      price_rel: r.path.map(x => (p0 ? +(x[1] / p0).toFixed(5) : "")).join(";"),
+      real_sol: r.path.map(x => x[2]).join(";"),
+    };
+  });
+  download(`discovery-curvepaths-${new Date().toISOString().slice(0, 10)}.csv`,
+    csv(rows, ["mint", "symbol", "source", "start_iso", "graduated_iso", "n", "max_gap_s",
+      "start_price_sol_raw", "t_s", "price_rel", "real_sol"]));
+}
+
 export function downloadGraduationsCSV() {
   const offsets = ["t+1m", "t+5m", "t+15m", "t+30m", "t+60m"];
   const rows = getGraduations().map(g => {
